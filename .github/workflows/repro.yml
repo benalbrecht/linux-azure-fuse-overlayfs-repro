@@ -1,0 +1,87 @@
+name: Repro fuse-overlayfs mkdirat EINVAL
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  repro:
+    name: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - ubuntu-26.04
+          - ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install minimal dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fuse-overlayfs uidmap strace podman crun
+
+      - name: Ensure >= 262144 subuids/subgids for runner
+        run: |
+          # Replace/set a single contiguous 262144-ID range so uidmap 0:65537:65536 fits.
+          for f in /etc/subuid /etc/subgid; do
+            sudo awk -F: -v u="$USER" '$1 != u' "$f" | sudo tee "${f}.tmp" >/dev/null
+            echo "${USER}:100000:262144" | sudo tee -a "${f}.tmp" >/dev/null
+            sudo mv "${f}.tmp" "$f"
+          done
+          grep "^${USER}:" /etc/subuid /etc/subgid
+
+      - name: Collect environment and kernel diagnostics
+        run: |
+          mkdir -p logs
+          ./collect-env.sh | tee logs/env.txt
+
+      - name: Run standalone fuse-overlayfs reproducer (no Podman)
+        id: fuse
+        continue-on-error: true
+        run: |
+          ./repro-fuse.sh | tee logs/fuse-summary.txt
+
+      - name: Run minimal rootless Podman reproducer
+        id: podman
+        continue-on-error: true
+        run: |
+          ./repro-podman.sh | tee logs/podman-summary.txt
+
+      - name: Write step summary
+        if: always()
+        run: |
+          {
+            echo "## ${{ matrix.runner }} — \`$(uname -r)\`"
+            echo
+            echo "| Reproducer | Outcome |"
+            echo "| --- | --- |"
+            echo "| \`repro-fuse.sh\` (standalone, no Podman) | \`${{ steps.fuse.outcome }}\` |"
+            echo "| \`repro-podman.sh\` (rootless Podman) | \`${{ steps.podman.outcome }}\` |"
+            echo
+            echo "### \`repro-fuse.sh\`"
+            echo '```text'
+            cat logs/fuse-summary.txt 2>/dev/null || echo "(no output)"
+            echo '```'
+            echo
+            echo "### \`repro-podman.sh\`"
+            echo '```text'
+            cat logs/podman-summary.txt 2>/dev/null || echo "(no output)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ matrix.runner }}
+          path: logs/
+
+      - name: Reflect reproducer result
+        if: steps.fuse.outcome != 'success' || steps.podman.outcome != 'success'
+        run: |
+          echo "Reproduced failure on ${{ matrix.runner }} ($(uname -r)). See logs above and uploaded artifact."
+          exit 1
