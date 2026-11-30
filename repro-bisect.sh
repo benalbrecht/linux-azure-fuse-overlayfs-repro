@@ -146,7 +146,22 @@ run_sr_case() {
 }
 
 run_sr_case "6-sr-fuse-none"    none              yes || OVERALL=1
-run_sr_case "7-sr-fuse-pasta"   pasta:--no-map-gw yes || OVERALL=1
 run_sr_case "8-sr-native-none"  none              no  || OVERALL=1
+
+# 9: Test sublet-runtime with 262144 subuids instead of 65536000
+for f in /etc/subuid /etc/subgid; do
+  sudo awk -F: '$1 != "sublet-runtime"' "$f" | sudo tee "${f}.tmp" >/dev/null
+  echo "sublet-runtime:362144:262144" | sudo tee -a "${f}.tmp" >/dev/null
+  sudo mv "${f}.tmp" "$f"
+done
+run_sr_case "9-sr-fuse-262k"    none              yes || OVERALL=1
+
+# 10: Test runner with 65536000 subuids
+for f in /etc/subuid /etc/subgid; do
+  sudo awk -F: -v u="$USER" '$1 != u' "$f" | sudo tee "${f}.tmp" >/dev/null
+  echo "${USER}:100000:65536000" | sudo tee -a "${f}.tmp" >/dev/null
+  sudo mv "${f}.tmp" "$f"
+done
+run_runner_case "10-runner-fuse-65m" build systemd none default-home || OVERALL=1
 
 exit "$OVERALL"
