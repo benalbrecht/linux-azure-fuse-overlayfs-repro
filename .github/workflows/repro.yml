@@ -47,6 +47,14 @@ jobs:
           set -o pipefail
           ./repro-podman.sh | tee logs/podman-summary.txt
 
+      - name: Run bisect matrix (default sysctls)
+        id: bisect
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          chmod +x ./repro-bisect.sh
+          ./repro-bisect.sh | tee logs/bisect-summary.txt
+
       - name: Allow unprivileged unshare for standalone reproducer
         run: |
           # Ubuntu 24.04+ restricts unprofiled unshare via AppArmor; disable for the standalone test
