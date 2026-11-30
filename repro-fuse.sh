@@ -59,14 +59,11 @@ run_case() {
     return 0
   fi
 
-  local workdir ready_fifo go_fifo fuse_log strace_log out_log
+  local workdir fuse_log strace_log out_log
   workdir="$(mktemp -d "${WORK_BASE%/}/repro-fuse-${name}.XXXXXX")"
-  ready_fifo="${workdir}/ready.fifo"
-  go_fifo="${workdir}/go.fifo"
   fuse_log="${LOG_DIR}/${name}.fuse-debug.log"
   strace_log="${LOG_DIR}/${name}.strace.log"
   out_log="${LOG_DIR}/${name}.output.log"
-  mkfifo "$ready_fifo" "$go_fifo"
   mkdir -p "${workdir}"/{lower,upper,work,merged}
 
   # Inner script runs inside the unprivileged user+mount namespace.
@@ -80,9 +77,6 @@ TARGET_UID="$3"
 FUSE_LOG="$4"
 STRACE_LOG="$5"
 HAVE_STRACE="$6"
-
-# Wait for parent to write uid_map/gid_map.
-read -r _ < "${WORKDIR}/go.fifo"
 
 OPTS="lowerdir=${WORKDIR}/lower,upperdir=${WORKDIR}/upper,workdir=${WORKDIR}/work,volatile"
 if [[ -n "$UIDMAP" ]]; then
@@ -188,20 +182,67 @@ fi
 INNER
   chmod +x "${workdir}/inner.sh"
 
-  unshare --user --mount bash -c 'echo $$ > "$1"; exec "$2" "$3" "$4" "$5" "$6" "$7" "$8"' _ \
-    "$ready_fifo" "${workdir}/inner.sh" "$workdir" "$uidmap" "$target_uid" "$fuse_log" "$strace_log" "$HAVE_STRACE" \
-    >"$out_log" 2>&1 &
-  local child_pid_bg=$!
-
-  local ns_pid
-  read -r ns_pid < "$ready_fifo"
-
-  newuidmap "$ns_pid" 0 "$(id -u)" 1 1 "$SUBUID_START" "$SUBUID_COUNT"
-  newgidmap "$ns_pid" 0 "$(id -g)" 1 1 "$SUBGID_START" "$SUBGID_COUNT"
-  echo "go" > "$go_fifo"
-
   local rc=0
-  wait "$child_pid_bg" || rc=$?
+  python3 - \
+    "${workdir}/inner.sh" "$workdir" "$uidmap" "$target_uid" \
+    "$fuse_log" "$strace_log" "$HAVE_STRACE" \
+    "$SUBUID_START" "$SUBUID_COUNT" "$SUBGID_START" "$SUBGID_COUNT" \
+    >"$out_log" 2>&1 <<'LAUNCHER' || rc=$?
+import os, subprocess, sys
+
+(
+    inner_sh, workdir, uidmap, target_uid,
+    fuse_log, strace_log, have_strace,
+    subuid_start, subuid_count, subgid_start, subgid_count,
+) = sys.argv[1:]
+
+# Use pipes instead of FIFOs so a child failure (e.g. EPERM from AppArmor) returns EOF immediately.
+ready_r, ready_w = os.pipe()
+go_r, go_w = os.pipe()
+os.set_inheritable(ready_w, True)
+os.set_inheritable(go_r, True)
+
+child_cmd = [
+    "unshare", "--user", "--mount",
+    "bash", "-c",
+    f'echo $$ >&{ready_w}; exec {ready_w}>&-; read -r _ <&{go_r}; exec {go_r}<&-; exec "$@"',
+    "_",
+    inner_sh, workdir, uidmap, target_uid, fuse_log, strace_log, have_strace,
+]
+
+proc = subprocess.Popen(child_cmd, pass_fds=(ready_w, go_r))
+os.close(ready_w)
+os.close(go_r)
+
+try:
+    with os.fdopen(ready_r, "r") as rf:
+        ns_pid = rf.readline().strip()
+    if not ns_pid:
+        os.close(go_w)
+        sys.exit(proc.wait() or 1)
+
+    uid = str(os.getuid())
+    gid = str(os.getgid())
+    subprocess.run(
+        ["newuidmap", ns_pid, "0", uid, "1", "1", subuid_start, subuid_count],
+        check=True,
+    )
+    subprocess.run(
+        ["newgidmap", ns_pid, "0", gid, "1", "1", subgid_start, subgid_count],
+        check=True,
+    )
+    os.write(go_w, b"go\n")
+    os.close(go_w)
+    sys.exit(proc.wait())
+except Exception:
+    try:
+        os.close(go_w)
+    except OSError:
+        pass
+    proc.terminate()
+    proc.wait()
+    raise
+LAUNCHER
   rm -rf "$workdir"
 
   local fuse_mkdir_count

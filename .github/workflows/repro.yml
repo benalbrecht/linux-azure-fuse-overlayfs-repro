@@ -9,6 +9,7 @@ jobs:
   repro:
     name: ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
     strategy:
       fail-fast: false
       matrix:
@@ -39,17 +40,34 @@ jobs:
           mkdir -p logs
           ./collect-env.sh | tee logs/env.txt
 
+      - name: Run minimal rootless Podman reproducer (default sysctls)
+        id: podman
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          ./repro-podman.sh | tee logs/podman-summary.txt
+
+      - name: Allow unprivileged unshare for standalone reproducer
+        run: |
+          # Ubuntu 24.04+ restricts unprofiled unshare via AppArmor; disable for the standalone test
+          # and also check whether Podman behaves differently once disabled.
+          if [[ -w /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]] || sudo test -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
       - name: Run standalone fuse-overlayfs reproducer (no Podman)
         id: fuse
         continue-on-error: true
         run: |
+          set -o pipefail
           ./repro-fuse.sh | tee logs/fuse-summary.txt
 
-      - name: Run minimal rootless Podman reproducer
-        id: podman
+      - name: Re-run Podman reproducer with apparmor_restrict_unprivileged_userns=0
+        id: podman_noaa
         continue-on-error: true
         run: |
-          ./repro-podman.sh | tee logs/podman-summary.txt
+          set -o pipefail
+          REPRO_LOG_DIR="$PWD/logs/podman-noaa" ./repro-podman.sh | tee logs/podman-noaa-summary.txt
 
       - name: Write step summary
         if: always()
@@ -59,17 +77,23 @@ jobs:
             echo
             echo "| Reproducer | Outcome |"
             echo "| --- | --- |"
+            echo "| \`repro-podman.sh\` (default sysctls) | \`${{ steps.podman.outcome }}\` |"
             echo "| \`repro-fuse.sh\` (standalone, no Podman) | \`${{ steps.fuse.outcome }}\` |"
-            echo "| \`repro-podman.sh\` (rootless Podman) | \`${{ steps.podman.outcome }}\` |"
+            echo "| \`repro-podman.sh\` (\`apparmor_restrict_unprivileged_userns=0\`) | \`${{ steps.podman_noaa.outcome }}\` |"
             echo
-            echo "### \`repro-fuse.sh\`"
+            echo "### \`repro-podman.sh\` (default sysctls)"
+            echo '```text'
+            cat logs/podman-summary.txt 2>/dev/null || echo "(no output)"
+            echo '```'
+            echo
+            echo "### \`repro-fuse.sh\` (standalone, no Podman)"
             echo '```text'
             cat logs/fuse-summary.txt 2>/dev/null || echo "(no output)"
             echo '```'
             echo
-            echo "### \`repro-podman.sh\`"
+            echo "### \`repro-podman.sh\` (\`apparmor_restrict_unprivileged_userns=0\`)"
             echo '```text'
-            cat logs/podman-summary.txt 2>/dev/null || echo "(no output)"
+            cat logs/podman-noaa-summary.txt 2>/dev/null || echo "(no output)"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -81,7 +105,7 @@ jobs:
           path: logs/
 
       - name: Reflect reproducer result
-        if: steps.fuse.outcome != 'success' || steps.podman.outcome != 'success'
+        if: steps.fuse.outcome != 'success' || steps.podman.outcome != 'success' || steps.podman_noaa.outcome != 'success'
         run: |
           echo "Reproduced failure on ${{ matrix.runner }} ($(uname -r)). See logs above and uploaded artifact."
           exit 1
