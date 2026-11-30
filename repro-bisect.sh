@@ -115,7 +115,7 @@ run_sr_case() {
   local out_log="${LOG_DIR}/${name}.log"
   local rc=0
 
-  sudo -H -u sublet-runtime env -i \
+  (cd /tmp && sudo -H -u sublet-runtime env -i \
     HOME=/home/sublet-runtime \
     USER=sublet-runtime \
     LOGNAME=sublet-runtime \
@@ -134,7 +134,7 @@ run_sr_case() {
       podman info --format "graphDriver={{.Store.GraphDriverName}} graphRoot={{.Store.GraphRoot}} runRoot={{.Store.RunRoot}} opts={{.Store.GraphOptions}}"
       podman build -t "localhost/sr-test:latest" -f "$2/Containerfile" "$2"
       podman run --rm --network="$3" --uidmap 0:65537:65536 --gidmap 0:65537:65536 localhost/sr-test:latest /bin/true
-    ' _ "$use_fuse" "$STAGE" "$net" >"$out_log" 2>&1 || rc=$?
+    ' _ "$use_fuse" "$STAGE" "$net") >"$out_log" 2>&1 || rc=$?
 
   if (( rc == 0 )); then
     printf "%-30s PASS\n" "$name"
