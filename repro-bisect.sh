@@ -31,6 +31,10 @@ echo "=== Diagnostics ==="
 echo "runner: $(id) | home=$(ls -ld "$HOME")"
 echo "sublet-runtime: $(id sublet-runtime) | home=$(sudo ls -ld /home/sublet-runtime)"
 echo "dev/fuse: $(ls -l /dev/fuse)"
+if command -v getfacl >/dev/null 2>&1; then
+  echo "--- getfacl /home /home/sublet-runtime ---"
+  sudo getfacl -p /home /home/sublet-runtime || true
+fi
 echo
 
 run_as_user() {
@@ -78,10 +82,13 @@ run_as_user() {
 }
 
 OVERALL=0
-run_as_user "A-sudo-runner-env-i"  "$USER"         "$RUNNER_UID" yes no  || OVERALL=1
-run_as_user "B-sudo-runner-noenvi" "$USER"         "$RUNNER_UID" no  no  || OVERALL=1
-run_as_user "C-sr-env-i-home"      sublet-runtime  "$SR_UID"     yes no  || OVERALL=1
-run_as_user "D-sr-noenvi-home"     sublet-runtime  "$SR_UID"     no  no  || OVERALL=1
-run_as_user "E-sr-env-i-tmp"       sublet-runtime  "$SR_UID"     yes yes || OVERALL=1
+run_as_user "C-sr-before-setfacl"  sublet-runtime  "$SR_UID"     yes no  || OVERALL=1
+
+echo
+echo "=== Stripping POSIX ACLs from /home/sublet-runtime ==="
+sudo setfacl -b -R /home/sublet-runtime
+sudo ls -ld /home/sublet-runtime
+
+run_as_user "F-sr-after-setfacl"   sublet-runtime  "$SR_UID"     yes no  || OVERALL=1
 
 exit "$OVERALL"
